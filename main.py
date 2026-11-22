@@ -112,7 +112,7 @@ def _onebot_temp_group_id(event: AstrMessageEvent) -> str:
     PLUGIN_NAME,
     "AstrBot",
     "用于把 AstrBot 收到的消息桥接给 Yunzai(云崽) 的适配器，复用 Yunzai 全部插件指令。",
-    "1.0.0",
+    "1.1.0",
 )
 class YunzaiAdapter(Star):
     def __init__(self, context: Context, config: AstrBotConfig) -> None:
@@ -561,7 +561,11 @@ class YunzaiAdapter(Star):
 
         # @机器人 只是唤醒用, 上报给 Yunzai 会被当成"查询该用户", 导致
         # 查到机器人自己(未绑定)。过滤掉指向机器人自身的 at 段。
-        bot_ids = {str(event.get_self_id()), "qq_official"}
+        bot_ids = {
+            str(event.get_self_id()),
+            event.get_platform_id(),
+            "qq_official",
+        }
         for msg in event.get_messages():
             if isinstance(msg, Reply):
                 quoted_context.append(YunzaiMessage(type="reply", data=str(msg.id)))
@@ -640,8 +644,9 @@ class YunzaiAdapter(Star):
             user_id=user_id,
             sender={"nickname": event.get_sender_name(), "avatar": avatar},
             content=content,
-            # Yunzai 回复不带 msg_id, 这里记录会话 id 供 client 回查
+            # session_id 存会话标识, 供 Yunzai 回复时回查构造 MessageSession
             msg_id=event.get_session_id(),
+            # 真实消息 id, 用于 qq_official 被动回复
             raw_msg_id=str(getattr(event.message_obj, "message_id", "") or ""),
             user_pm=pm,
         )

@@ -3,9 +3,6 @@
 一款 AstrBot 插件，将 AstrBot 接收到的全部消息链接给 Yunzai（云崽），让 Yunzai 侧已安装的所有插件与指令直接在 AstrBot 上运行。Yunzai 侧无需任何修改，复用其内置的 `GSUIDCore` 适配器即可。
 配置 Yunzai 地址后自动连接；管理员可发送 /连接yunzai 手动重连,  提示🤖如 QQ、微信 机器人发送消息错误可关闭机器人再打开就正常了，及小概率，非插件原因。
 
-- 作者：[darling-148]
- -地址： https://github.com/darling-148/astrbot_plugin_yunzai_adapter.git
-- 版本：v1.0.1
 
 ## 功能特性
 
@@ -27,17 +24,6 @@
 1. AstrBot 作为 WebSocket 客户端连接 `ws://<host>:<port>/GSUIDCore`。
 2. AstrBot 将消息转换为 Yunzai 认识的 `{type, data}` 消息段并上报。
 3. Yunzai 运行其插件，回复经同一条连接返回，插件转换为 AstrBot 消息组件发送到原平台。
-
-## 安装
-
-1. 将插件目录（`astrbot_plugin_yunzai_adapter`）放入 AstrBot 的 `data/plugins/` 下。
-2. 安装依赖（AstrBot 本体一般已包含）：
-
-```bash
-pip install aiofiles msgspec websockets
-```
-
-3. 重启 AstrBot。
 
 ## 前置条件
 
@@ -95,6 +81,9 @@ cd /root/AstrBot
 
 可通过 `YUNZAI_HOST`、`YUNZAI_PORT`、`YUNZAI_PATH` 环境变量覆盖连接地址。
 
+- 作者：[darling-148]
+ -地址： https://github.com/darling-148/astrbot_plugin_yunzai_adapter.git
+ 
 ## 免责声明
 
 本项目仅供学习使用，请勿用于商业用途。
