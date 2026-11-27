@@ -1,13 +1,12 @@
 # TRSS-Yunzai链接插件
 
-一款 AstrBot 插件，将 AstrBot 接收到的全部消息链接给 Yunzai（云崽），让 Yunzai 侧已安装的所有插件与指令直接在 AstrBot 上运行。Yunzai 侧无需任何修改，复用其内置的 `GSUIDCore` 适配器即可。
-配置 Yunzai 地址后自动连接；管理员可发送 /连接yunzai 手动重连,  提示🤖如 QQ、微信 机器人发送消息错误可关闭机器人再打开就正常了，及小概率，非插件原因。
-
+ 将 AstrBot 接收到的全部消息链接给 Yunzai（云崽），让 Yunzai 侧已安装的所有插件与指令直接在 AstrBot 上运行。Yunzai 侧无需任何修改，复用其内置的 `GSUIDCore` 适配器即可。
+配置 Yunzai 地址后自动连接；管理员可发送 /连接yunzai 手动重连
 
 ## 功能特性
 
 - **双向消息链接**：AstrBot 收到消息后转换为 Yunzai 消息段上报；Yunzai 插件的回复原路返回，转换为 AstrBot 消息组件下发到原平台。
-- **零侵入**：直接复用 Yunzai 自带的 `plugins/adapter/GSUIDCore.js`，不需要改动 Yunzai 任何代码。
+- **零侵入**：直接复用 Yunzai 自带的 `GSUIDCore.js`，不需要改动 Yunzai 任何代码。
 - **断线自动重连**：连接断开后自动重试，次数可配置，`-1` 表示无限重试。
 - **指令独占控制**：可通过前缀白名单让某些指令仅由 Yunzai 处理，阻止 AstrBot 自身的 LLM 流程介入。
 - **兼容非 OneBot 平台**：Yunzai 回复不带 `msg_id`，插件按 `(bot_self_id, 会话类型, 群号/用户号)` 回查上报时的 AstrBot 会话 id，QQ、Telegram 等平台均可使用。
@@ -28,7 +27,7 @@
 ## 前置条件
 
 - Yunzai 已启动，HTTP/WebSocket 服务监听在配置端口（默认 `2536`）。
-- Yunzai 内置的 `plugins/adapter/GSUIDCore.js` 已随框架加载（默认自带）。
+- Yunzai 内置的 `GSUIDCore.js` 已随框架加载（默认自带）。
 
 ## 配置
 
