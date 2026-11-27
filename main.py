@@ -112,7 +112,7 @@ def _onebot_temp_group_id(event: AstrMessageEvent) -> str:
     PLUGIN_NAME,
     "AstrBot",
     "用于把 AstrBot 收到的消息桥接给 Yunzai(云崽) 的适配器，复用 Yunzai 全部插件指令。",
-    "1.1.2",
+    "1.1.3",
 )
 class YunzaiAdapter(Star):
     def __init__(self, context: Context, config: AstrBotConfig) -> None:
@@ -239,29 +239,70 @@ class YunzaiAdapter(Star):
         file_val = await file_to_base64(path)
         return YunzaiMessage(type="file", data=f"base64://{file_val}")
 
-    async def _convert_image(self, image_msg: Image) -> YunzaiMessage | None:
-        """把 AstrBot 图片消息转换为 Yunzai image 段。"""
-        logger.debug(f"[Yunzai] 转换图片消息: {image_msg}")
-        img_path = getattr(image_msg, "url", None) or getattr(image_msg, "path", None)
-        if not img_path:
-            logger.warning(f"[Yunzai] 图片消息缺少路径: {image_msg}")
-            return None
+    @staticmethod
+    def _original_image_urls(event: AstrMessageEvent) -> list[str]:
+        """从平台原始消息取回图片 http URL。
 
-        if isinstance(img_path, str) and img_path.startswith("http"):
-            return YunzaiMessage(type="image", data=img_path)
+        预处理阶段会把 Image 的 url/file/path 统一改成本地缓存路径，
+        所以这里回到原始消息体里找网络地址，避免再次下载落盘。
+        """
+        raw = getattr(event.message_obj, "raw_message", None)
+        if raw is None:
+            return []
 
-        file_path = Path(str(img_path))
-        if not file_path.exists():
-            file_path = Path(__file__).parent / str(img_path)
-        if not file_path.exists():
-            logger.warning(f"[Yunzai] 图片文件不存在: {img_path}")
-            return None
+        payloads: list[dict[str, object]] = []
+        if isinstance(raw, dict):
+            payloads.append(raw)
+        else:
+            raw_data = getattr(raw, "raw_data", None)
+            if isinstance(raw_data, dict):
+                payloads.append(raw_data)
 
-        async with aiofiles.open(file_path, "rb") as f:
-            img_data = await f.read()
+        urls: list[str] = []
+        for payload in payloads:
+            segments = payload.get("message")
+            if isinstance(segments, list):
+                for seg in segments:
+                    if not isinstance(seg, dict) or seg.get("type") != "image":
+                        continue
+                    data = seg.get("data")
+                    if not isinstance(data, dict):
+                        continue
+                    url = data.get("url") or data.get("file")
+                    if isinstance(url, str) and url.startswith(("http://", "https://")):
+                        urls.append(url)
+            attachments = payload.get("attachments")
+            if isinstance(attachments, list):
+                for att in attachments:
+                    if isinstance(att, dict):
+                        url = att.get("url")
+                        content_type = str(
+                            att.get("content_type") or att.get("contentType") or ""
+                        ).lower()
+                    else:
+                        url = getattr(att, "url", None)
+                        content_type = str(
+                            getattr(att, "content_type", "") or ""
+                        ).lower()
+                    if content_type and not content_type.startswith("image"):
+                        continue
+                    if isinstance(url, str) and url.startswith(("http://", "https://")):
+                        urls.append(url)
+        return urls
 
-        base64_data = b64encode(img_data).decode("utf-8")
-        return YunzaiMessage(type="image", data=f"base64://{base64_data}")
+    async def _convert_image(
+        self, image_msg: Image, original_url: str | None = None
+    ) -> YunzaiMessage | None:
+        """把 AstrBot 图片消息转换为 Yunzai image 段。
+
+        只透传原始 http URL：不下载、不落盘到 temp；拿不到 URL 就不传送。
+        """
+        for url in (original_url, image_msg.url, image_msg.file):
+            if isinstance(url, str) and url.startswith(("http://", "https://")):
+                return YunzaiMessage(type="image", data=url)
+
+        logger.debug("[Yunzai] 图片无原始 http URL，跳过")
+        return None
 
     def _load_card(self, data: object) -> dict[str, Any] | None:
         """把 AstrBot Json 段的 data 归一成卡片 dict；非法内容返回 None。"""
@@ -510,10 +551,11 @@ class YunzaiAdapter(Star):
         event: AstrMessageEvent,
         *,
         from_reply: bool = False,
+        image_url: str | None = None,
     ) -> list[YunzaiMessage]:
         """把单个 AstrBot 消息段转换为 Yunzai 消息段。"""
         if isinstance(msg, Image):
-            image_data = await self._convert_image(msg)
+            image_data = await self._convert_image(msg, image_url)
             return [image_data] if image_data else []
         if isinstance(msg, File):
             file_data = await self._convert_file(msg)
@@ -549,6 +591,7 @@ class YunzaiAdapter(Star):
             event.get_platform_id(),
             "qq_official",
         }
+        image_urls = iter(self._original_image_urls(event))
         for msg in event.get_messages():
             if isinstance(msg, Reply):
                 quoted_context.append(YunzaiMessage(type="reply", data=str(msg.id)))
@@ -556,7 +599,10 @@ class YunzaiAdapter(Star):
             if isinstance(msg, At) and str(msg.qq) in bot_ids:
                 continue
 
-            current_message.extend(await self._build_single_content(msg, event))
+            image_url = next(image_urls, None) if isinstance(msg, Image) else None
+            current_message.extend(
+                await self._build_single_content(msg, event, image_url=image_url)
+            )
 
         return current_message + quoted_context
 

@@ -44,10 +44,10 @@ class FakeContext:
 
 
 class FakeEvent:
-    def __init__(self, messages, message_str="", group_id="456"):
+    def __init__(self, messages, message_str="", group_id="456", raw_message=None):
         self._messages = messages
         self.message_str = message_str
-        self.message_obj = SimpleNamespace(raw_message=None)
+        self.message_obj = SimpleNamespace(raw_message=raw_message)
         self.group_id = group_id
         self.stopped = False
 
@@ -138,6 +138,36 @@ class TestConversion(unittest.IsolatedAsyncioTestCase):
                 ("file", "http://example.com/a.txt"),
                 ("reply", "42"),
             ],
+        )
+
+    async def test_local_image_without_url_is_skipped(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            img = Path(tmp) / "a.png"
+            img.write_bytes(b"fake image bytes")
+            result = await self.plugin._convert_image(Image(file=str(img)))
+
+        self.assertIsNone(result)
+
+    async def test_raw_message_image_url_passthrough(self):
+        event = FakeEvent(
+            [Image(file="/cached/media_image_a.png", url="/cached/media_image_a.png")],
+            raw_message={
+                "message": [
+                    {
+                        "type": "image",
+                        "data": {
+                            "file": "abc.jpg",
+                            "url": "http://example.com/abc.jpg",
+                        },
+                    }
+                ]
+            },
+        )
+        content = await self.plugin._build_content(event)
+
+        self.assertEqual(
+            [(item.type, item.data) for item in content],
+            [("image", "http://example.com/abc.jpg")],
         )
 
     async def test_report_message(self):
