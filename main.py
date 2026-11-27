@@ -112,7 +112,7 @@ def _onebot_temp_group_id(event: AstrMessageEvent) -> str:
     PLUGIN_NAME,
     "AstrBot",
     "用于把 AstrBot 收到的消息桥接给 Yunzai(云崽) 的适配器，复用 Yunzai 全部插件指令。",
-    "1.1.0",
+    "1.1.2",
 )
 class YunzaiAdapter(Star):
     def __init__(self, context: Context, config: AstrBotConfig) -> None:
@@ -323,23 +323,6 @@ class YunzaiAdapter(Star):
         if card is None:
             return [YunzaiMessage(type="text", data="[卡片]")]
         return [YunzaiMessage(type="text", data=self._card_text(card))]
-
-    def _node_preview(self, items: list[YunzaiMessage]) -> str:
-        lines: list[str] = [_NODE_MARK]
-        for item in items:
-            if item.type == "text" and item.data is not None:
-                text = str(item.data).strip()
-                if text:
-                    lines.append(text)
-            elif item.type == "image":
-                lines.append("[图片]")
-            elif item.type == "record":
-                lines.append("[语音]")
-            elif item.type == "video":
-                lines.append("[视频]")
-            elif item.type == "file":
-                lines.append("[文件]")
-        return "\n".join(lines)
 
     async def _parse_ob_forward(
         self,

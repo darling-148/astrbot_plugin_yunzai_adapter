@@ -62,7 +62,7 @@ async def main():
         max_retry=1,
         temp_dir=Path(tempfile.mkdtemp()),
     )
-    client._running = True
+    client._supervisor = SimpleNamespace(done=lambda: False)
 
     session_id = "group-737B1B5D294FE518E2FC172972481B62"
     # 1) 上报: 保存原始入站 msg_id

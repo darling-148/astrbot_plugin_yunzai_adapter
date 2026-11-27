@@ -69,6 +69,8 @@ class YunzaiClient:
         # session_id -> 原始入站消息 id, 用于多条回复时重置被动回复 msg_id
         self._raw_msg_ids: dict[str, str] = {}
         self._warmed: set[str] = set()
+        # bot_self_id -> bot_id, 重连后主动预热用(不等下一条消息)
+        self._known_bots: dict[str, str] = {}
 
     @property
     def is_connected(self) -> bool:
@@ -112,6 +114,8 @@ class YunzaiClient:
 
     def _remember_session(self, msg: MessageReceive) -> None:
         """记录上报消息的会话 id，供 Yunzai 回复时回查。"""
+        if msg.bot_self_id:
+            self._known_bots[msg.bot_self_id] = msg.bot_id
         target_type = "group" if msg.user_type != "direct" else "direct"
         target_id = msg.group_id if target_type == "group" else msg.user_id
         if not target_id or not msg.msg_id:
@@ -147,6 +151,7 @@ class YunzaiClient:
                 await asyncio.sleep(RECONNECT_INTERVAL)
                 continue
             retry = 0
+            await self._warmup_all(ws)
             await self._serve(ws)
             if not self._running:
                 break
@@ -186,38 +191,21 @@ class YunzaiClient:
     async def _send_loop(self, ws: ClientConnection) -> None:
         while True:
             msg = await self._queue.get()
-            while True:
-                try:
-                    await self._ensure_warmup(ws, msg)
-                    await ws.send(msgjson.encode(msg))
-                    break
-                except Exception:
-                    # 发送失败(连接中断): 不退出循环, 等待连接恢复后重试,
-                    # 避免在 _serve 结束后丢掉等待中的消息
-                    await asyncio.sleep(2)
-
-    async def _ensure_warmup(self, ws: ClientConnection, msg: MessageReceive) -> None:
-        """确保每个 bot_self_id 在首条真实消息前先完成一次空消息预热。
-
-        Yunzai 的 GSUIDCore 适配器在收到新 bot 的第一条消息时,会先触发
-        connect 事件(此时 group_id 尚未写入),导致首条群消息的 e.reply 被
-        绑定成私聊回复。先发一条空消息让 Yunzai 建好 bot 对象,后续消息就能
-        按群聊正常回复。
-        """
-        if not msg.bot_self_id or msg.bot_self_id in self._warmed:
-            return
-        warmup = MessageReceive(
-            bot_id=msg.bot_id,
-            bot_self_id=msg.bot_self_id,
-            msg_id="__astrbot_yunzai_warmup__",
-            user_type="group",
-            group_id="0",
-            user_id="0",
-            sender={},
-            content=[Message(type="text", data="")],
-        )
-        await ws.send(msgjson.encode(warmup))
-        self._warmed.add(msg.bot_self_id)
+            try:
+                while True:
+                    try:
+                        await self._ensure_warmup(ws, msg)
+                        await ws.send(msgjson.encode(msg))
+                        break
+                    except Exception:
+                        # 发送失败(连接中断): 不退出循环, 等待连接恢复后重试,
+                        # 避免在 _serve 结束后丢掉等待中的消息
+                        await asyncio.sleep(2)
+            except asyncio.CancelledError:
+                # 断开连接时 _serve 会取消本任务, 把在途消息放回队列,
+                # 由重连后的新发送循环补发, 避免每条连接丢失一条消息
+                self._queue.put_nowait(msg)
+                raise
 
     async def _ensure_warmup(self, ws: ClientConnection, msg: MessageReceive) -> None:
         """确保每个 bot_self_id 在首条真实消息前先完成一次空消息预热。
@@ -242,6 +230,25 @@ class YunzaiClient:
         await ws.send(msgjson.encode(warmup))
         self._warmed.add(msg.bot_self_id)
 
+    async def _warmup_all(self, ws: ClientConnection) -> None:
+        """重连后立即预热所有已知 bot，让 Yunzai 主动推送能找到 bot 对象。
+
+        Yunzai 断连后会清理 bot 对象，重启完成后的主动推送（如
+        "重启成功"）依赖 connect 事件重建 bot。若等下一条上报消息才预热，
+        主动推送会因 bot 未上线而等待超时。
+        """
+        for bot_self_id, bot_id in self._known_bots.items():
+            if bot_self_id in self._warmed:
+                continue
+            try:
+                await self._ensure_warmup(
+                    ws,
+                    MessageReceive(bot_id=bot_id, bot_self_id=bot_self_id),
+                )
+            except Exception as e:
+                logger.warning(f"[Yunzai] 重连后预热 {bot_self_id} 失败: {e}")
+                return
+
     # ------------------------------------------------------------------
     # 下发分发
     # ------------------------------------------------------------------
@@ -265,47 +272,55 @@ class YunzaiClient:
             preview.replace("\n", " "),
         )
 
+        existing_temp = set(self.temp_dir.iterdir())
         platform = self.context.get_platform_inst(msg.bot_self_id)
         components = await gs_to_components(
             msg.content, msg.bot_id, platform, self.temp_dir
         )
-        if not components:
-            return
-
-        is_group = msg.target_type != "direct"
-        target_id = str(msg.target_id)
-        if is_group:
-            for prefix in ("group-", "group_"):
-                if target_id.startswith(prefix):
-                    target_id = target_id[len(prefix) :]
-                    break
-
-        key = (msg.bot_self_id, "group" if is_group else "direct", target_id)
-        session_id = self._sessions.get(key) or msg.msg_id or target_id
-
-        chain = MessageChain()
-        chain.chain.extend(components)
-        session = MessageSession(
-            msg.bot_self_id,
-            MessageType.GROUP_MESSAGE if is_group else MessageType.FRIEND_MESSAGE,
-            session_id,
-        )
-        # QQ 官方群消息必须用被动回复(带 msg_id), 否则"主动消息失败, 无权限"。
-        # 两个关键点:
-        # 1) 适配器每次发送成功后会把 _session_last_message_id 覆盖成"刚发出的
-        #    消息 id", 导致同一批多条回复的第 2 条起 msg_id 变成上一条自己的 id,
-        #    被动回复报 40034005 msg_id 已过期。发送前重置回原始入站消息 id。
-        # 2) 适配器默认 _allow_group_proactive_send=True 会跳过 msg_id,
-        #    发送期间临时关掉它, 让 send_by_session 真正带上 msg_id。
-        cache = getattr(platform, "_session_last_message_id", None)
-        original = self._raw_msg_ids.get(session_id)
-        if cache is not None and original:
-            cache[session_id] = original
-        proactive = getattr(platform, "_allow_group_proactive_send", None)
-        if proactive:
-            platform._allow_group_proactive_send = False
+        created_temp = set(self.temp_dir.iterdir()) - existing_temp
         try:
-            _ = await self.context.send_message(session, chain)
-        finally:
+            if not components:
+                return
+
+            is_group = msg.target_type != "direct"
+            target_id = str(msg.target_id)
+            if is_group:
+                for prefix in ("group-", "group_"):
+                    if target_id.startswith(prefix):
+                        target_id = target_id[len(prefix) :]
+                        break
+
+            key = (msg.bot_self_id, "group" if is_group else "direct", target_id)
+            session_id = self._sessions.get(key) or msg.msg_id or target_id
+
+            chain = MessageChain()
+            chain.chain.extend(components)
+            session = MessageSession(
+                msg.bot_self_id,
+                MessageType.GROUP_MESSAGE if is_group else MessageType.FRIEND_MESSAGE,
+                session_id,
+            )
+            # QQ 官方群消息必须用被动回复(带 msg_id), 否则"主动消息失败, 无权限"。
+            # 两个关键点:
+            # 1) 适配器每次发送成功后会把 _session_last_message_id 覆盖成"刚发出的
+            #    消息 id", 导致同一批多条回复的第 2 条起 msg_id 变成上一条自己的 id,
+            #    被动回复报 40034005 msg_id 已过期。发送前重置回原始入站消息 id。
+            # 2) 适配器默认 _allow_group_proactive_send=True 会跳过 msg_id,
+            #    发送期间临时关掉它, 让 send_by_session 真正带上 msg_id。
+            cache = getattr(platform, "_session_last_message_id", None)
+            original = self._raw_msg_ids.get(session_id)
+            if cache is not None and original:
+                cache[session_id] = original
+            proactive = getattr(platform, "_allow_group_proactive_send", None)
             if proactive:
-                platform._allow_group_proactive_send = proactive
+                platform._allow_group_proactive_send = False
+            try:
+                _ = await self.context.send_message(session, chain)
+            finally:
+                if proactive:
+                    platform._allow_group_proactive_send = proactive
+        finally:
+            # 临时文件只在发送期间需要, 发完即删, 避免长期运行累积磁盘占用
+            for path in created_temp:
+                with suppress(OSError):
+                    path.unlink()

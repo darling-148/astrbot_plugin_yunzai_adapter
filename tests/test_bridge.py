@@ -257,5 +257,80 @@ class TestClientRoundTrip(unittest.IsolatedAsyncioTestCase):
 
 
 
+class TestReconnectWarmup(unittest.IsolatedAsyncioTestCase):
+    async def test_warmup_sent_immediately_after_reconnect(self):
+        mock = MockYunzai()
+        connections = []
+
+        async def handler(ws):
+            connections.append(ws)
+            await mock.handler(ws)
+
+        async with serve(handler, "127.0.0.1", 0) as server:
+            port = server.sockets[0].getsockname()[1]
+            context = FakeContext()
+            client = YunzaiClient(
+                context,
+                bot_id="AstrBot",
+                host="127.0.0.1",
+                port=str(port),
+                path="GSUIDCore",
+                token="",
+                token_key="token",
+                max_retry=5,
+                temp_dir=Path(tempfile.mkdtemp()),
+            )
+            await client.start()
+            for _ in range(50):
+                if client.is_connected:
+                    break
+                await asyncio.sleep(0.05)
+            self.assertTrue(client.is_connected)
+
+            await client.report(
+                MessageReceive(
+                    bot_id="onebot",
+                    bot_self_id="aiocqhttp-1",
+                    msg_id="session-1",
+                    user_type="group",
+                    group_id="456",
+                    user_id="123",
+                    sender={"nickname": "tester"},
+                    content=[Message(type="text", data="你好")],
+                )
+            )
+            for _ in range(50):
+                warmups = [
+                    m
+                    for m in mock.received
+                    if m.get("msg_id") == "__astrbot_yunzai_warmup__"
+                ]
+                if warmups:
+                    break
+                await asyncio.sleep(0.05)
+            self.assertEqual(len(warmups), 1)
+
+            # Drop the connection from the server side and wait for reconnect.
+            # No new message is reported, so any new warmup must come from
+            # _warmup_all() right after reconnect.
+            await connections[0].close()
+            for _ in range(300):
+                warmups = [
+                    m
+                    for m in mock.received
+                    if m.get("msg_id") == "__astrbot_yunzai_warmup__"
+                ]
+                if len(warmups) >= 2:
+                    break
+                await asyncio.sleep(0.05)
+
+            self.assertGreaterEqual(
+                len(warmups),
+                2,
+                "reconnect must warm up known bots without waiting for a new message",
+            )
+            await client.stop()
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)
